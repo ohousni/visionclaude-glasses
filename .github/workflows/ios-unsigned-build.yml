@@ -98,3 +98,38 @@ jobs:
           path: ${{ runner.temp }}/ios-build/logs
           if-no-files-found: ignore
           retention-days: 14
+
+  windows-tool:
+    name: Check set-ipa-identity.ps1 on the IPA
+    needs: build
+    if: inputs.signing != 'development'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: VisionClaude-unsigned-ipa
+      - name: Set a Team ID and bundle ID, then read them back
+        shell: powershell
+        run: |
+          ./ClaudeVision/ios/scripts/set-ipa-identity.ps1 -Ipa VisionClaude-unsigned-arm64.ipa -TeamId ABCDE12345 -BundleId com.example.changed -OutFile out.ipa
+          @'
+          import plistlib, zipfile
+          def load(path):
+              z = zipfile.ZipFile(path)
+              assert z.testzip() is None
+              info = "Payload/ClaudeVision.app/Info.plist"
+              files = {i.filename: (i.CRC, i.external_attr) for i in z.infolist() if i.filename != info}
+              return plistlib.loads(z.read(info)), files
+          before, files_before = load("VisionClaude-unsigned-arm64.ipa")
+          after, files_after = load("out.ipa")
+          assert files_before == files_after, "other files changed"
+          before["MWDAT"]["TeamID"] = "ABCDE12345"
+          before["CFBundleIdentifier"] = "com.example.changed"
+          assert before == after, "unexpected Info.plist change"
+          print("OK")
+          '@ | python -
+          if ($LASTEXITCODE) { exit 1 }
