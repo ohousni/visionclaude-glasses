@@ -55,7 +55,7 @@ const ACTIVITY_WHERE = process.env.VISIONCLAUDE_ACTIVITY_WHERE || 'Glasses'
 
 // Load .env for ElevenLabs key
 try {
-  for (const line of readFileSync(ENV_FILE, 'utf8').split('\n')) {
+  for (const line of readFileSync(ENV_FILE, 'utf8').split(/\r?\n/)) {
     const m = line.match(/^(\w+)=(.*)$/)
     if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2]
   }
@@ -698,5 +698,6 @@ log(`   Enter token in iOS app → Settings → Channel Token`)
 
 // Auto-open dashboard in default browser
 if (process.env.VISIONCLAUDE_NO_BROWSER !== '1') {
-  Bun.spawn(['open', `http://localhost:${PORT}`], { stdout: 'ignore', stderr: 'ignore' })
+  const opener = process.platform === 'win32' ? ['rundll32', 'url.dll,FileProtocolHandler'] : ['open']
+  Bun.spawn([...opener, `http://localhost:${PORT}`], { stdout: 'ignore', stderr: 'ignore' })
 }

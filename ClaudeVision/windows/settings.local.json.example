@@ -1,0 +1,21 @@
+{
+  "enabledMcpjsonServers": ["visionclaude"],
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "mcp__visionclaude__reply",
+      "mcp__visionclaude__edit_message",
+      "Read(~/.claude/channels/visionclaude/**)",
+      "WebSearch"
+    ],
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "Task",
+      "Agent"
+    ]
+  }
+}
