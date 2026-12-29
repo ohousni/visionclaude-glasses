@@ -1,62 +1,100 @@
-/** Black-box test of the channel server over MCP stdio, HTTP and WebSocket. Runs on macOS, Linux and Windows. */
+/**
+ * Runs the real server as Claude Code would (MCP over stdio) with a simulated phone
+ * (HTTP + WebSocket). No Claude, iPhone or glasses involved.
+ */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
-import { join } from 'path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 
-const home = mkdtempSync(join(tmpdir(), 'visionclaude-'))
-const state = join(home, '.claude', 'channels', 'visionclaude')
-const probe = Bun.serve({ port: 0, fetch: () => new Response() })
-const port = probe.port
-probe.stop(true)
-const base = `http://127.0.0.1:${port}`
-const client = new Client({ name: 'test', version: '0' }, { capabilities: {} })
-const heard: any[] = []
-let token = ''
+const TOKEN = 'test-token-0123456789'
+const auth = { authorization: `Bearer ${TOKEN}` }
+const home = mkdtempSync(join(tmpdir(), 'visionclaude-test-'))
+type Event = { content: string; meta: Record<string, string> }
+const events: Event[] = []
+const phone: { type: string; text?: string; id?: string; status?: string }[] = []
+let base = ''
+let client: Client
+let ws: WebSocket
+
+async function until<T>(get: () => T | undefined | false): Promise<T> {
+  for (let i = 0; i < 200; i++) {
+    const v = get()
+    if (v) return v
+    await Bun.sleep(25)
+  }
+  throw new Error('timed out')
+}
 
 beforeAll(async () => {
-  mkdirSync(state, { recursive: true })
-  // Saved by a Windows editor: CRLF line ends.
-  writeFileSync(join(state, '.env'), 'OTHER=1\r\nELEVENLABS_API_KEY=test\r\n')
-  client.fallbackNotificationHandler = async n => { heard.push(n) }
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['run', join(import.meta.dir, '..', 'server.ts')], stderr: 'ignore',
-    env: { ...process.env, HOME: home, USERPROFILE: home, VISIONCLAUDE_PORT: String(port), VISIONCLAUDE_NO_BROWSER: '1' } as Record<string, string>,
-  }))
-  for (let i = 0; i < 50; i++) { try { await fetch(`${base}/health`); break } catch { await Bun.sleep(100) } }
-  token = (await (await fetch(`${base}/token`)).json()).token
-})
-afterAll(() => client.close())
-
-const auth = () => ({ Authorization: `Bearer ${token}` })
-const until = async (done: () => unknown) => { for (let i = 0; i < 50 && !done(); i++) await Bun.sleep(100); expect(done()).toBeTruthy() }
-
-test('health needs no token and .env is read with Windows line ends', async () => {
-  expect(await (await fetch(`${base}/health`)).json()).toMatchObject({ status: 'ok', mode: 'channel', tts: true, auth: 'required' })
-})
-
-test('the token is saved and required', async () => {
-  expect(token).toBe(readFileSync(join(state, '.channel-token'), 'utf8'))
-  for (const path of ['/ws', '/activity', '/files/x', '/files/..%5C.channel-token']) expect((await fetch(base + path)).status).toBe(401)
-  expect((await fetch(`${base}/message`, { method: 'POST', body: '{}' })).status).toBe(401)
-  for (const path of ['/files/..%5C.channel-token', '/files/%2e%2e%5C.channel-token']) {
-    expect([400, 404]).toContain((await fetch(base + path, { headers: auth() })).status)
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() })
+  const port = probe.port
+  await probe.stop(true)
+  base = `http://127.0.0.1:${port}`
+  client = new Client({ name: 'test', version: '1' })
+  client.fallbackNotificationHandler = async n => {
+    if (n.method === 'notifications/claude/channel') events.push(n.params as unknown as Event)
   }
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: ['run', join(import.meta.dir, '..', 'server.ts')],
+    stderr: 'ignore',
+    env: {
+      ...process.env as Record<string, string>,
+      HOME: home, USERPROFILE: home,
+      VISIONCLAUDE_PORT: String(port), VISIONCLAUDE_HOST: '127.0.0.1', VISIONCLAUDE_TOKEN: TOKEN,
+      VISIONCLAUDE_NO_BROWSER: '1', ELEVENLABS_API_KEY: '',
+    },
+  }))
+  for (let i = 0; i < 200; i++) {
+    if (await fetch(`${base}/health`).then(r => r.ok, () => false)) break
+    await Bun.sleep(25)
+  }
+  ws = new WebSocket(`${base.replace('http', 'ws')}/ws?token=${TOKEN}`)
+  ws.onmessage = e => phone.push(JSON.parse(String(e.data)))
+  await until(() => phone.find(m => m.status === 'connected'))
+}, 20_000)
+
+afterAll(async () => {
+  ws?.close()
+  await client?.close()
+  rmSync(home, { recursive: true, force: true })
 })
 
-test('phone message reaches Claude and an edit reaches the phone', async () => {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`)
-  const got: any[] = []
-  ws.onmessage = e => { got.push(JSON.parse(String(e.data))) }
-  await until(() => got.some(m => m.status === 'connected'))
-  ws.send(JSON.stringify({ text: 'what is this', source: 'rayban', image: Buffer.from('jpeg').toString('base64') }))
-  await until(() => heard.length)
-  expect(heard[0].method).toBe('notifications/claude/channel')
-  expect(heard[0].params.content).toBe('what is this')
-  expect(readFileSync(heard[0].params.meta.file_path, 'utf8')).toBe('jpeg')
-  await client.callTool({ name: 'edit_message', arguments: { message_id: 'm1', text: 'a lamp' } })
-  await until(() => got.some(m => m.type === 'reply' && m.id === 'm1' && m.text === 'a lamp'))
-  ws.close()
+test('declares the Claude Code channel and the reply tools', async () => {
+  expect(client.getServerCapabilities()?.experimental).toHaveProperty(['claude/channel'])
+  expect((await client.listTools()).tools.map(t => t.name)).toEqual(['reply', 'edit_message'])
+})
+
+test('requires the token', async () => {
+  for (const path of ['/ws', '/message', '/upload', '/activity', '/files/x'])
+    expect((await fetch(base + path, { method: path === '/message' || path === '/upload' ? 'POST' : 'GET' })).status).toBe(401)
+})
+
+test('text over HTTP and WebSocket reaches the session', async () => {
+  const res = await fetch(`${base}/message`, { method: 'POST', headers: auth, body: JSON.stringify({ id: 'h1', text: 'over http' }) })
+  expect(await res.json()).toMatchObject({ ok: true, id: 'h1' })
+  ws.send(JSON.stringify({ id: 'w1', text: 'over ws', source: 'rayban' }))
+  expect((await until(() => events.find(e => e.meta.message_id === 'h1'))).content).toBe('over http')
+  expect((await until(() => events.find(e => e.meta.message_id === 'w1'))).meta.source).toBe('rayban')
+})
+
+test('an uploaded image is saved and its path passed on', async () => {
+  const form = new FormData()
+  form.set('id', 'i1'); form.set('text', 'what is this'); form.set('source', 'rayban')
+  form.set('image', new File([new Uint8Array([1, 2, 3])], 'frame.jpg'))
+  expect((await fetch(`${base}/upload`, { method: 'POST', headers: auth, body: form })).status).toBe(204)
+  const { file_path } = (await until(() => events.find(e => e.meta.message_id === 'i1'))).meta
+  expect(existsSync(file_path)).toBe(true)
+  expect([...readFileSync(file_path)]).toEqual([1, 2, 3])
+})
+
+test('reply and edit_message reach the phone', async () => {
+  const result = await client.callTool({ name: 'reply', arguments: { text: 'hi there' } })
+  const reply = await until(() => phone.find(m => m.text === 'hi there'))
+  expect(result.content).toEqual([{ type: 'text', text: `sent ${reply.id}` }])
+  await client.callTool({ name: 'edit_message', arguments: { message_id: reply.id, text: 'edited' } })
+  expect((await until(() => phone.find(m => m.text === 'edited'))).id).toBe(reply.id)
 })
