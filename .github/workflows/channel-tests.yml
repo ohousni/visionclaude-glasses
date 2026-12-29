@@ -1,0 +1,29 @@
+name: Channel server tests
+
+on:
+  push:
+    branches: [main]
+    paths: ["ClaudeVision/channel/**", ".github/workflows/channel-tests.yml"]
+  pull_request:
+    paths: ["ClaudeVision/channel/**", ".github/workflows/channel-tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ClaudeVision/channel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun test
