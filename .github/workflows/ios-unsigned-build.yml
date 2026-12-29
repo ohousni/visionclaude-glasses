@@ -1,0 +1,94 @@
+name: iOS build
+
+# Builds the iPhone app on a GitHub-hosted Mac, so you don't need one.
+# See docs/IOS_GITHUB_ACTIONS.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ClaudeVision/ios/**"
+      - ".github/workflows/ios-unsigned-build.yml"
+  pull_request:
+    paths:
+      - "ClaudeVision/ios/**"
+      - ".github/workflows/ios-unsigned-build.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Mac to build on (try the Intel one if the other never starts)"
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
+      signing:
+        description: "development needs a paid Apple team and the IOS_* secrets"
+        type: choice
+        options: [unsigned, development]
+        default: unsigned
+      wifi_streaming:
+        description: "Wi-Fi glasses video (paid Apple team only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ARM64 IPA
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: brew install --quiet xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+
+      # Secrets are only read for a build you start yourself with signing: development.
+      - name: Load signing certificate and profile
+        if: inputs.signing == 'development'
+        run: bash ClaudeVision/ios/scripts/ci-import-signing.sh
+        env:
+          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+
+      - name: Build and package
+        run: bash ClaudeVision/ios/scripts/ci-build-ipa.sh
+        env:
+          OUT_DIR: ${{ runner.temp }}/ios-build
+          IOS_DEVELOPMENT_TEAM: ${{ vars.IOS_DEVELOPMENT_TEAM }}
+          IOS_BUNDLE_IDENTIFIER: ${{ vars.IOS_BUNDLE_IDENTIFIER }}
+          SIGNING: ${{ inputs.signing || 'unsigned' }}
+          WIFI_STREAMING: ${{ inputs.wifi_streaming && 'YES' || 'NO' }}
+
+      - name: Remove signing keychain
+        if: always() && inputs.signing == 'development'
+        run: security delete-keychain "$RUNNER_TEMP/visionclaude.keychain-db" || true
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: VisionClaude-${{ inputs.signing || 'unsigned' }}-ipa
+          path: |
+            ${{ runner.temp }}/ios-build/*.ipa
+            ${{ runner.temp }}/ios-build/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-build-logs
+          path: ${{ runner.temp }}/ios-build/logs
+          if-no-files-found: ignore
+          retention-days: 14
