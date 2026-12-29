@@ -182,6 +182,10 @@ The channel server and Claude Code session don't have to run on a Mac. Any alway
 
 The session runs Claude Sonnet for speed (`--model sonnet` in `run.sh`). It uses your Claude subscription like any Claude Code session, but only when you actually talk to it.
 
+## Running it on Windows
+
+The channel server and Claude Code session also run natively on Windows, without WSL or Docker. See [docs/WINDOWS.md](docs/WINDOWS.md). Building the iPhone app still needs Xcode.
+
 ## Using it
 
 | Do this | What happens |
@@ -239,6 +243,7 @@ ClaudeVision/
 ├── channel/      Mac/server side: MCP channel server + WebSocket + dashboard (Bun)
 ├── session-template/  CLAUDE.md instructions for the glasses session
 ├── always-on/    run.sh, systemd units, example .mcp.json / settings, home guide template
+├── windows/      PowerShell scripts for running the backend on Windows
 ├── ios/          iPhone app (SwiftUI) — generated with XcodeGen from project.yml
 │   └── Config/   Base.xcconfig (defaults) + your Local.xcconfig (ignored)
 └── server/       Gateway Mode (standalone, uses an Anthropic API key) — unchanged from the original, not tested here
