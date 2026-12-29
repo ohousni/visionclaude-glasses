@@ -1,0 +1,136 @@
+name: iOS build
+
+# Builds the iPhone app on a GitHub-hosted Mac, so you don't need one.
+# See docs/IOS_GITHUB_ACTIONS.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ClaudeVision/ios/**"
+      - ".github/workflows/ios-unsigned-build.yml"
+  pull_request:
+    paths:
+      - "ClaudeVision/ios/**"
+      - ".github/workflows/ios-unsigned-build.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Mac to build on (try the other one if it never starts)"
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
+      signing:
+        description: "development needs a paid Apple team and the IOS_* secrets"
+        type: choice
+        options: [unsigned, development]
+        default: unsigned
+      wifi_streaming:
+        description: "Wi-Fi glasses video (paid Apple team only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ARM64 IPA
+    # Intel by default: macos-26 (Apple silicon) jobs were repeatedly never picked up. The app is arm64 either way.
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+        env:
+          XCODEGEN_VERSION: "2.49.1"
+          XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+
+      # Secrets are only read for a build you start yourself with signing: development.
+      - name: Load signing certificate and profile
+        if: inputs.signing == 'development'
+        run: bash ClaudeVision/ios/scripts/ci-import-signing.sh
+        env:
+          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+
+      - name: Build and package
+        run: bash ClaudeVision/ios/scripts/ci-build-ipa.sh
+        env:
+          OUT_DIR: ${{ runner.temp }}/ios-build
+          IOS_DEVELOPMENT_TEAM: ${{ vars.IOS_DEVELOPMENT_TEAM }}
+          IOS_BUNDLE_IDENTIFIER: ${{ vars.IOS_BUNDLE_IDENTIFIER }}
+          SIGNING: ${{ inputs.signing || 'unsigned' }}
+          WIFI_STREAMING: ${{ inputs.wifi_streaming && 'YES' || 'NO' }}
+
+      - name: Remove signing keychain
+        if: always() && inputs.signing == 'development'
+        run: security delete-keychain "$RUNNER_TEMP/visionclaude.keychain-db" || true
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: VisionClaude-${{ inputs.signing || 'unsigned' }}-ipa
+          path: |
+            ${{ runner.temp }}/ios-build/*.ipa
+            ${{ runner.temp }}/ios-build/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-build-logs
+          path: ${{ runner.temp }}/ios-build/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-tool:
+    name: Check set-ipa-identity.ps1 on the IPA
+    needs: build
+    if: inputs.signing != 'development'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: VisionClaude-unsigned-ipa
+      - name: Set a Team ID and bundle ID, then read them back
+        shell: powershell
+        run: |
+          ./ClaudeVision/ios/scripts/set-ipa-identity.ps1 -Ipa VisionClaude-unsigned-arm64.ipa -TeamId ABCDE12345 -BundleId com.example.changed -OutFile out.ipa
+          @'
+          import plistlib, zipfile
+          def load(path):
+              z = zipfile.ZipFile(path)
+              assert z.testzip() is None
+              info = "Payload/ClaudeVision.app/Info.plist"
+              files = {i.filename: (i.CRC, i.external_attr) for i in z.infolist() if i.filename != info}
+              return plistlib.loads(z.read(info)), files
+          before, files_before = load("VisionClaude-unsigned-arm64.ipa")
+          after, files_after = load("out.ipa")
+          assert files_before == files_after, "other files changed"
+          before["MWDAT"]["TeamID"] = "ABCDE12345"
+          before["CFBundleIdentifier"] = "com.example.changed"
+          assert before == after, "unexpected Info.plist change"
+          print("OK")
+          '@ | python -
+          if ($LASTEXITCODE) { exit 1 }
