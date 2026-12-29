@@ -216,6 +216,7 @@ Apple only grants the Hotspot and Wi-Fi Info capabilities that Meta's SDK uses f
 - **Your Mac has to be on** (unless you [run it on a server](#running-it-on-an-always-on-server)). It must be awake with `./start.sh` running. At home the iPhone needs to be on the same Wi-Fi; away from home it needs Tailscale (see [Away from home](#away-from-home)). Don't expose port 18790 to the internet with port forwarding; the connection itself isn't encrypted.
 - **The app has to be running** (open it once; then you can lock the phone). Force-quitting it stops everything.
 - **Meta's button access is experimental** (DAT 1.1 Inputs) and may change.
+- **Claude Desktop can't answer the glasses.** It has no supported way to take prompts from another program, so the glasses use Claude Code. You can still [use Desktop alongside](ClaudeVision/docs/CLAUDE_DESKTOP.md).
 - **It's a developer setup** built on Meta's developer toolkit and Claude Code's development channels, not an App Store app.
 
 ## Troubleshooting

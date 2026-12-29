@@ -25,6 +25,7 @@ import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsS
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
+import { createBackend } from './backend'
 
 // ── Config ──────────────────────────────────────────────────────────────────
 const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
@@ -301,10 +302,6 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     switch (req.params.name) {
       case 'reply': {
         const text = args.text as string
-        const id = nextId()
-
-        // Generate TTS audio in parallel
-        const audioPromise = generateTTS(text)
 
         // Handle file attachments
         const files = (args.files as string[] | undefined) ?? []
@@ -315,13 +312,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           copyFileSync(files[0], join(OUTBOX_DIR, out))
         }
 
-        const audioUrl = await audioPromise
-        broadcast({ type: 'reply', id, text, audio_url: audioUrl })
-        recordReply(text)
-        logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
-        log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
-
-        return { content: [{ type: 'text', text: `sent ${id}${audioUrl ? ' (with audio)' : ''}` }] }
+        return { content: [{ type: 'text', text: await sendReply(text) }] }
       }
 
       case 'save_reference': {
@@ -394,10 +385,28 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   }
 })
 
+// Send an answer to the phone, with audio when ElevenLabs is configured
+async function sendReply(text: string): Promise<string> {
+  const id = nextId()
+  const audioUrl = await generateTTS(text)
+  broadcast({ type: 'reply', id, text, audio_url: audioUrl })
+  recordReply(text)
+  logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
+  log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
+  return `sent ${id}${audioUrl ? ' (with audio)' : ''}`
+}
+
 // Connect MCP over stdio
 await mcp.connect(new StdioServerTransport())
 
 // ── Deliver messages from iOS to Claude ─────────────────────────────────────
+// VISIONCLAUDE_BACKEND picks what answers (default: this Claude Code session).
+const backend = createBackend(process.env.VISIONCLAUDE_BACKEND, {
+  notify: n => mcp.notification(n),
+  reply: sendReply,
+  log,
+})
+
 function deliver(
   id: string,
   text: string,
@@ -406,20 +415,7 @@ function deliver(
 ): void {
   if (image) { lastImagePath = image.path; lastImageAt = Date.now() }
   if (text) pendingHeard = { id, ts: Date.now(), text, image: !!image }
-  void mcp.notification({
-    method: 'notifications/claude/channel',
-    params: {
-      content: text || (image ? `(image from ${source})` : '(empty)'),
-      meta: {
-        chat_id: source,
-        message_id: id,
-        user: 'phone',
-        source,
-        ts: new Date().toISOString(),
-        ...(image ? { file_path: image.path } : {}),
-      },
-    },
-  })
+  backend.deliver({ id, text, source, image }).catch(e => log(`delivery failed: ${e}`))
   log(`← ${source}: ${text.slice(0, 60)}${image ? ` [+image: ${image.name}]` : ''}`)
 }
 
@@ -451,6 +447,7 @@ Bun.serve({
       return Response.json({
         status: 'ok',
         mode: 'channel',
+        backend: backend.name,
         clients: clients.size,
         tts: !!ELEVENLABS_KEY,
         auth: 'required',
