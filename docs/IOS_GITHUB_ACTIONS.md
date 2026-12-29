@@ -27,7 +27,7 @@ If you have a Mac, use `./setup.sh` instead. It is simpler, and nothing here cha
 
 The **Run workflow** button only appears once the workflow is on your default branch.
 
-**The build never starts?** GitHub sometimes has no Mac free. The run then ends after about 15 minutes with "The job was not acquired by Runner". Run it again with **macos-26-intel**, which is a separate pool. The IPA is arm64 either way.
+**The build never starts?** GitHub sometimes has no Mac free. The run then ends after about 15 minutes with "The job was not acquired by Runner". Run it again and pick the other **runner**. Intel is the default because Apple silicon runs never started while this was being built (December 2026). The IPA is arm64 either way.
 
 **The build fails?** The run's summary lists the compiler errors, and **ios-build-logs** has the full log and Xcode result bundle.
 
