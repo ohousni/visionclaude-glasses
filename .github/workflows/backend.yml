@@ -1,0 +1,51 @@
+name: Backend
+
+on:
+  pull_request:
+    paths: &paths
+      - '.github/workflows/backend.yml'
+      - 'ClaudeVision/channel/**'
+      - 'ClaudeVision/windows/**'
+      - 'ClaudeVision/always-on/**'
+      - 'ClaudeVision/session-template/**'
+      - '*.sh'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  channel:
+    name: Channel server (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: ClaudeVision/channel
+      - run: bun test
+        working-directory: ClaudeVision/channel
+      - name: macOS and Linux scripts still parse
+        if: runner.os != 'Windows'
+        run: for f in setup.sh start.sh ClaudeVision/always-on/run.sh; do bash -n "$f"; done
+
+  windows:
+    name: Windows scripts
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test
+        working-directory: ClaudeVision/windows
+      - name: Setup, start, message, crash, restart, stop (stand-in for Claude Code)
+        shell: powershell
+        run: .\ClaudeVision\windows\test\scripts.test.ps1
